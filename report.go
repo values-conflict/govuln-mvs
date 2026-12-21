@@ -334,7 +334,7 @@ func writeFragment(w io.Writer, rep *report, after *modfile.File, verbose bool) 
 	}
 	switch {
 	case rep.Verified:
-		p("// verified: govulncheck reports no confirmed vulnerabilities")
+		p("// verified: a re-scan after writing finds no confirmed vulnerabilities")
 	case !rep.Wrote && len(rep.Changes) > 0:
 		p("// -w writes this, re-scans, and repeats until clean")
 	}

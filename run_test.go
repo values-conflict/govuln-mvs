@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -181,6 +182,42 @@ func TestFragmentNamesWhatForcedACascade(t *testing.T) {
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("fragment lacks %q:\n%s\nstderr: %s", want, out, errOut)
+		}
+	}
+}
+
+// The report lists what the first scan found and ends with what a re-scan after
+// writing found, so the last line has to say which scan it is about: under a
+// list of advisories, a bare "no confirmed vulnerabilities" reads as a
+// contradiction, most of all when the report is pasted into a commit message or
+// a pull request, where no command above it says when each line was true.
+func TestVerifiedLineSaysItIsTheReScanAfterWriting(t *testing.T) {
+	rep := &report{
+		Status: statusUpdated, Wrote: true, Verified: true,
+		Targets: []*reportTarget{{
+			Module: stdlibModule, Current: "v1.26.0", Target: "v1.26.12",
+			Advisories: []reportAdvisory{{ID: "GO-2026-7049", URL: "https://pkg.go.dev/vuln/GO-2026-7049", Fixed: "v1.26.12", SetsTarget: true}},
+		}},
+		Changes: []reportChange{{Name: "go", Old: "1.26.0", New: "1.26.12", Kind: "fix"}},
+	}
+	render := func() []string {
+		var out bytes.Buffer
+		writeFragment(&out, rep, nil, false)
+		return strings.Split(strings.TrimRight(out.String(), "\n"), "\n")
+	}
+
+	lines := render()
+	if !strings.Contains(strings.Join(lines, "\n"), "GO-2026-7049") {
+		t.Fatalf("the advisories the first scan found should be listed:\n%s", strings.Join(lines, "\n"))
+	}
+	if got, want := lines[len(lines)-1], "// verified: a re-scan after writing finds no confirmed vulnerabilities"; got != want {
+		t.Errorf("last line = %q, want %q", got, want)
+	}
+
+	rep.Verified = false
+	for _, line := range render() {
+		if strings.HasPrefix(line, "// verified") {
+			t.Errorf("a run that was not verified must not say it was: %q", line)
 		}
 	}
 }
