@@ -116,15 +116,28 @@ As a gate, `govuln-mvs` passing means no confirmed, un-ignored vulnerability.  B
 - go.work is refused (`go get` can't edit workspace members).  Use `GOWORK=off` on a single module for now.
 - If the module vendors dependencies, run `go mod vendor` afterwards (the tool says so).
 
+## Continuous integration
+
+This repository runs its own tool on itself, in `.github/workflows/`:
+
+- `ci.yml`: gofmt, `go mod tidy`, vet and the race-enabled tests, plus the live scanner test, on the newest two Go releases and on the one go.mod asks for.
+- `update.yml`: daily, and the tool on itself in the way it is meant to be used.  It moves `golang.org/x/vuln` to latest first, so that everything after is judged by the newest scanner; then builds the tool and runs `govuln-mvs -w` on this module, with the newest Go rather than go.mod's because the `go` line is a floor and what matters is what would be built today.  Whatever changed becomes a commit (the report is its message), the branch `update` is force-pushed, and one pull request is opened or updated; a branch whose content is what the last run already left is not pushed again.  If something is left that editing go.mod can't fix (exit status 4) the job fails after that, where a person will see it.  The binary is built rather than `go run` because `go run` flattens every non-zero exit status to 1.  It needs the repository setting "Allow GitHub Actions to create and approve pull requests".  What the job verifies for itself is only what nothing else can (that the tool builds with the new scanner, and, inside `govuln-mvs -w`, that a re-scan finds the advisories gone); vet, the tests and the live scanner test stay defined once, in `ci.yml`, rather than as a shorter copy here.  There is deliberately no per-pull-request vulnerability gate: the daily run opens the fix, and fails when it can't.
+
+They use `tianon/actions` (`checkout/composite` and `setup-go`) at `@HEAD`.
+
 ## Notes
 
 - govulncheck runs in-process through `golang.org/x/vuln/scan`, so no separate binary is needed.  The vulnerability database is still fetched live.
 - This module's own go.mod follows the same minimal-version rule with one deliberate exception: `golang.org/x/vuln` is kept at latest, because the tool's correctness is the scan's correctness and a stale scanner can silently miss a call path (`x/vuln v1.1.4` compiles, passes every unit test, and panics on `new(expr)`).  Everything else, including the `go` line, sits at whatever x/vuln itself requires.  `GOVULN_MVS_LIVE=1 go test -run Live` runs the embedded scanner over a module using recent language features, and is worth running whenever x/vuln is bumped.
 - Scanning more than one platform: run govulncheck per `GOOS`/`GOARCH` and concatenate the streams into `-f -`.
+- This tool is for the opposite of being proactive: it raises only what a confirmed call path requires.  A binary that would rather stay ahead of MVS wants `go get -u ./...` (or `-u=patch`), and `go get go@latest toolchain@latest` for the Go version, and there is nothing for this tool to add to those.
 
 ## Not yet
 
-See `TODO.md`: go.work support.
+See `TODO.md`.  The two that matter most:
+
+- **Judging the standard library at your `go` line.**  A dependency is judged at the version your go.mod selects, but a standard library finding is judged against the Go that is *running* the scan, which govulncheck takes from the toolchain and not from go.mod.  So today a `go` floor older than the Go you scan with is never reported on (a `go 1.25` floor scanned with a patched Go shows nothing), and a vulnerable Go newer than the floor plans a cross-minor raise of it from a finding about the newer release.
+- **go.work support.**
 
 ## License
 

@@ -1,0 +1,60 @@
+name: GitHub CI
+
+on:
+  pull_request:
+  push:
+  schedule:
+    # nothing in this repository changes when a new Go release does, and the embedded govulncheck has to keep analyzing whatever Go ships next, so this is how the week's changes to that get noticed
+    - cron: 23 9 * * 3
+      timezone: America/Los_Angeles   # ~9:23am PT
+  workflow_dispatch:
+
+defaults:
+  run:
+    shell: 'bash -Eeuo pipefail -x {0}'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+
+  test:
+    name: go test
+    runs-on: ubuntu-latest
+    # this is a tool and not a library, but it is built and run by whoever installs it, and the scanner it embeds has to keep working on whatever Go comes next, so it is tried on the newest two and on the oldest the module allows
+    strategy:
+      matrix:
+        go:
+          - stable
+          - oldstable
+          - go.mod
+      fail-fast: false
+    steps:
+      - uses: tianon/actions/checkout/composite@HEAD
+
+      - uses: tianon/actions/setup-go@HEAD
+        with:
+          go-version-file: ${{ matrix.go == 'go.mod' && matrix.go || '' }}
+          go-version:      ${{ matrix.go != 'go.mod' && matrix.go || '' }}
+
+      - run: gofmt -s -w .
+      - run: git diff --exit-code
+
+      - run: go mod tidy
+      - run: git add --intent-to-add . # make sure untracked files trigger a diff too
+      - run: git diff --exit-code
+
+      - run: go vet ./...
+
+      # the tests are hermetic: a file:// GOPROXY of fake modules, with the module cache, checksum database and toolchain switching pinned, so they need neither the network nor today's vulnerability database
+      - run: go test -race ./...
+
+      # the unit tests cannot catch a scanner that compiles but crashes on current Go (x/vuln v1.1.4 does exactly that), so the embedded govulncheck is run for real over a module that uses recent language features
+      - name: go test -run Live
+        env:
+          GOVULN_MVS_LIVE: 1
+        run: go test -race -run Live -v ./...
