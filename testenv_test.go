@@ -119,6 +119,7 @@ func standardWorld(t *testing.T) {
 		fakeModule{"example.com/solo", "v1.0.1", gomodText("example.com/solo", "1.21"), pkg("solo", "func F() {}\n")},
 		// What `go get toolchain@go1.21.4` looks up to confirm the release exists.
 		fakeModule{path: "golang.org/toolchain", version: "v0.0.1-go1.21.4." + runtime.GOOS + "-" + runtime.GOARCH},
+		fakeModule{path: "golang.org/toolchain", version: "v0.0.1-go1.22.2." + runtime.GOOS + "-" + runtime.GOARCH},
 	)
 }
 
