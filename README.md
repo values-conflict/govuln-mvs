@@ -12,6 +12,20 @@ $ govuln-mvs -w -- -test -tags integration ./cmd/...     # arguments after -- go
 $ govulncheck -format json ./... | govuln-mvs -f -       # or feed it an existing stream
 ```
 
+## Running it
+
+There is nothing to install; from inside the module you want to fix:
+
+```console
+$ go run github.com/values-conflict/govuln-mvs@main -w
+```
+
+- **`@main` needs no release.**  It follows the branch, which is where the daily update keeps `golang.org/x/vuln` at its latest release, so it also gets the newest scanner.  `@latest` is the newest tag once there is one, and until then the branch's tip; after the first tag it stops following the branch.  For a run that can't change under you, name a commit: `@` and the first 12 characters of its hash.  Don't use `@HEAD`, though git understands it: the go command hands it to the module proxy, which answers from an old snapshot of the repository (often months behind the branch, and sometimes with an error) while it answers branch names and `@latest` correctly.
+- **Run it from inside the module**, not with `-C`: `go run` picks the Go it builds with from the go.mod of the directory it is started in, before the tool sees any flag, and a module that needs a newer Go than that is refused (see the notes below).
+- **`go run` builds with the Go it selected**, so the tool is never older than the Go that scans, which a binary from `go install` or a package is only as long as it is rebuilt.  Your go.mod is not touched and gains no requirements: with a version suffix `go run` ignores the module it is run in when resolving what to build.
+- **`go run` reports every non-zero exit status as 1**, with `exit status 3` on stderr instead.  Anything that tells exit status 3 ("go.mod would change") from 4 ("a person is needed") should run an installed binary: `go install github.com/values-conflict/govuln-mvs@main`, with the Go from `PATH` at least as new as any it will scan.
+- **A Go older than the tool's own `go` line (1.26.0, which the scanner's own requirements set) is switched for a newer one before the tool starts**, which the go command picks: normally the newest patch release of the series before the newest series, not the `.0`.  The default scan isn't affected, because it is pinned to your `go` line, but `-stdlib-at running` then judges that Go and not the one you had.
+
 ## The report
 
 By default nothing is modified.  The report is a go.mod fragment: valid go.mod syntax showing only the lines that would change, with every advisory behind a change linked in a comment above it and the reason on the line itself.
@@ -134,7 +148,8 @@ They use `tianon/actions` (`checkout/composite` and `setup-go`) at `@HEAD`.
 - govulncheck runs in-process through `golang.org/x/vuln/scan`, so no separate binary is needed.  The vulnerability database is still fetched live.
 - This module's own go.mod follows the same minimal-version rule with one deliberate exception: `golang.org/x/vuln` is kept at latest, because the tool's correctness is the scan's correctness and a stale scanner can silently miss a call path (`x/vuln v1.1.4` compiles, passes every unit test, and panics on `new(expr)`).  Everything else, including the `go` line, sits at whatever x/vuln itself requires.  `GOVULN_MVS_LIVE=1 go test -run Live` runs the embedded scanner over a module using recent language features, and is worth running whenever x/vuln is bumped.
 - Scanning more than one platform: run govulncheck per `GOOS`/`GOARCH` and concatenate the streams into `-f -`.
-- Build govuln-mvs with the newest Go you will run it under.  The Go that compiled it plays no part in which standard library is judged (the go command's toolchain selection decides that: `GOTOOLCHAIN`, then the `go` and `toolchain` lines, which can only raise the local Go), but the scanner embedded in it type-checks with the compiler's own `go/types`, and a copy built by an older Go than the `go` driving it has failed to load packages ("mismatch between the Go version used to build govulncheck and the Go version on PATH"); a copy built by go1.26.12 failed under a go1.27.5 `go`, including when the scan was pinned to go1.26.12 from it, while the same build worked with go1.26.12 itself on PATH.
+- Build govuln-mvs with a Go at least as new as any Go it will scan with, which in practice means the newest.  Which standard library is judged is the go command's toolchain selection (`GOTOOLCHAIN`, then the `go` and `toolchain` lines, which can only raise the local Go) and never the compiler's.  But the scanner embedded in the tool type-checks with the `go/types` of the Go that built it, which refuses a package or file written for a newer Go, so a copy asked to scan with a newer Go than built it says so and stops (`built with go1.26.12, but the Go this scan uses is go1.27.5`), where govulncheck alone would report a "mismatch between the Go version used to build govulncheck and the Go version on PATH".
+- For the length of a scan the tool puts the toolchain it scans with first on PATH, which is also how `go run` starts what it runs.  The scanner learns which Go to type-check the standard library with by asking the first `go` on PATH in a mode that skips toolchain selection (https://go.dev/issue/68495), so with any other `go` first it is told the wrong Go whenever `GOTOOLCHAIN`, a `go` or `toolchain` line, or the floor pin selects a different one, and fails on the standard library of a Go that is perfectly readable.  This is why how you got the tool doesn't change what it does.
 - This tool is for the opposite of being proactive: it raises only what a confirmed call path requires.  A binary that would rather stay ahead of MVS wants `go get -u ./...` (or `-u=patch`), and `go get go@latest toolchain@latest` for the Go version, and there is nothing for this tool to add to those.
 
 ## Not yet

@@ -269,10 +269,7 @@ func run(ctx context.Context, o *options, stdin io.Reader, stdout, stderr io.Wri
 	// clean.  That needs govulncheck run against the real files, which is only
 	// possible when we run it ourselves and are allowed to write.
 	rescan := o.file == "" && o.write
-	scan := o.scanner(stdin, stderr)
-	if o.file == "" && o.scansAtFloor() {
-		scan = scanAtFloor(g, stderr, scan)
-	}
+	scan := o.wrapScan(g, stderr, o.scanner(stdin, stderr))
 	ignores := newIgnoreSet(o.ignore)
 	mainModule := ""
 	if original.Module != nil {
