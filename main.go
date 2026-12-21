@@ -67,6 +67,7 @@ type options struct {
 	ignore   []string
 	vex      []string
 	via      stdlibVia
+	stdlibAt string // "", atFloor or atRunning; "" means the default for via
 	rounds   int
 	verbose  bool
 	scanArgs []string
@@ -94,6 +95,7 @@ func main() {
 		return nil
 	})
 	fs.StringVar(&via, "stdlib-via", string(defaultStdlibVia), "how to fix standard library advisories: \"go\" raises the go directive, which is how go.mod spells its standard library requirement and reaches importers like any require line (it also moves the language version and GODEBUG defaults); \"toolchain\" raises only the toolchain directive, what you build with, which importers never see; \"none\" leaves go.mod alone and reports them")
+	fs.StringVar(&o.stdlibAt, "stdlib-at", "", "which Go the standard library is judged at: \"floor\" scans with the Go your go line names (GOTOOLCHAIN=go1.25.0 for go 1.25), so the floor is judged the way every dependency is, and a vulnerable floor is found even when the Go you run is patched; \"running\" scans with whatever Go is running, which only finds what affects that one.  Default: floor with -stdlib-via go, running otherwise")
 	fs.IntVar(&o.rounds, "rounds", 5, "maximum scan-fix-rescan rounds with -w; a fix can change the call graph, so the scan repeats until clean")
 	fs.BoolVar(&o.verbose, "v", false, "also show the call path behind each advisory, the ignored no-call-path advisories, and each go command run")
 	switch err := fs.Parse(os.Args[1:]); {
@@ -116,6 +118,10 @@ func main() {
 		usageErr("-f reads an existing stream; govulncheck arguments after -- have no effect")
 	case o.rounds < 1:
 		usageErr("-rounds must be at least 1")
+	case o.stdlibAt != "" && o.stdlibAt != atFloor && o.stdlibAt != atRunning:
+		usageErr(fmt.Sprintf("-stdlib-at must be %q or %q, not %q", atFloor, atRunning, o.stdlibAt))
+	case o.stdlibAt != "" && o.file != "":
+		usageErr("-stdlib-at chooses which Go govuln-mvs scans with; -f reads a scan that has already been made")
 	case o.diff && o.json:
 		usageErr("-d and -json are different output formats; pick one (the JSON report includes the diff)")
 	}
@@ -264,6 +270,9 @@ func run(ctx context.Context, o *options, stdin io.Reader, stdout, stderr io.Wri
 	// possible when we run it ourselves and are allowed to write.
 	rescan := o.file == "" && o.write
 	scan := o.scanner(stdin, stderr)
+	if o.file == "" && o.scansAtFloor() {
+		scan = scanAtFloor(g, stderr, scan)
+	}
 	ignores := newIgnoreSet(o.ignore)
 	mainModule := ""
 	if original.Module != nil {

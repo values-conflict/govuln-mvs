@@ -72,10 +72,16 @@ type reportTarget struct {
 	Unfixable  []reportAdvisory `json:"unfixable,omitempty"` // confirmed, but no fixed version exists
 	Blocked    string           `json:"blocked,omitempty"`   // why go.mod edits can't fix this target
 	Conflict   string           `json:"conflict,omitempty"`  // an advisory no single version escapes
+
+	// Running and RunningOnly apply to the standard library judged at the go line:
+	// the Go that ran the scan, and the advisories that affect it but not the go
+	// line, which editing go.mod can't fix.
+	Running     string           `json:"running,omitempty"`
+	RunningOnly []reportAdvisory `json:"running_only,omitempty"`
 }
 
 func (t *reportTarget) unresolved() bool {
-	return t.Blocked != "" || t.Conflict != "" || len(t.Unfixable) > 0
+	return t.Blocked != "" || t.Conflict != "" || len(t.Unfixable) > 0 || len(t.RunningOnly) > 0
 }
 
 type reportChange struct {
@@ -115,9 +121,15 @@ func (c *cumulative) add(rs []*resolved) {
 		for _, a := range r.Fixable {
 			t.setAdvisory(a)
 		}
-		t.Unfixable = nil
+		t.Unfixable, t.RunningOnly = nil, nil
 		for _, a := range r.NoFix {
 			t.Unfixable = append(t.Unfixable, toReportAdvisory(a))
+		}
+		if r.Running != "" {
+			t.Running = r.Running
+		}
+		for _, a := range r.RunningOnly {
+			t.RunningOnly = append(t.RunningOnly, toReportAdvisory(a))
 		}
 		t.Blocked, t.Conflict = r.Blocked, ""
 		if r.Conflict != "" {
@@ -127,7 +139,7 @@ func (c *cumulative) add(rs []*resolved) {
 	// A module that no longer shows up was fixed: it has nothing left unresolved.
 	for m, t := range c.byModule {
 		if !seen[m] {
-			t.Unfixable, t.Blocked, t.Conflict = nil, "", ""
+			t.Unfixable, t.RunningOnly, t.Blocked, t.Conflict = nil, nil, "", ""
 		}
 	}
 }
@@ -198,7 +210,7 @@ func writeFragment(w io.Writer, rep *report, after *modfile.File, verbose bool) 
 
 	total := 0
 	for _, t := range rep.Targets {
-		total += len(t.Advisories) + len(t.Unfixable)
+		total += len(t.Advisories) + len(t.Unfixable) + len(t.RunningOnly)
 	}
 	if total == 0 {
 		p("// no confirmed vulnerabilities")
@@ -302,16 +314,19 @@ func writeFragment(w io.Writer, rep *report, after *modfile.File, verbose bool) 
 			reason = t.Conflict
 		case reason == "" && len(t.Unfixable) > 0:
 			reason = "no fixed version exists yet"
+		case reason == "" && len(t.RunningOnly) > 0:
+			reason = fmt.Sprintf("these affect the Go running the scan (%s) but not your go line (%s): editing go.mod can't fix them; update the Go you build with, or use -stdlib-via toolchain to record a patched one", shownVersion(t.Module, t.Running), finalGoLine(t, after))
 		}
 		name := t.Module
 		if t.Module == stdlibModule {
 			name = "Go standard library"
 		}
-		p("// unresolved: %s %s: %s", name, shownVersion(t.Module, t.Current), reason)
+		p("// unresolved: %s %s: %s", name, finalVersion(t, after), reason)
 		if t.Blocked != "" || t.Conflict != "" {
 			writeAdvisories(w, "", t, t.Advisories, verbose)
 		}
 		writeAdvisories(w, "", t, t.Unfixable, verbose)
+		writeAdvisories(w, "", t, t.RunningOnly, verbose)
 	}
 
 	for _, n := range rep.Notes {
@@ -323,6 +338,25 @@ func writeFragment(w io.Writer, rep *report, after *modfile.File, verbose bool) 
 	case !rep.Wrote && len(rep.Changes) > 0:
 		p("// -w writes this, re-scans, and repeats until clean")
 	}
+}
+
+// finalGoLine is the go directive as it stands after the run, in Go's spelling,
+// or the version the target was judged at if there is no go.mod to ask.
+func finalGoLine(t *reportTarget, after *modfile.File) string {
+	if after != nil && after.Go != nil {
+		return "go" + after.Go.Version
+	}
+	return shownVersion(t.Module, t.Current)
+}
+
+// finalVersion is the version to name in the "unresolved" heading: for the
+// standard library judged at the go line, the go line as it ended up (the target
+// was first judged before any edit), otherwise what was scanned.
+func finalVersion(t *reportTarget, after *modfile.File) string {
+	if t.Module == stdlibModule && t.Running != "" {
+		return finalGoLine(t, after)
+	}
+	return shownVersion(t.Module, t.Current)
 }
 
 // changeNote is the trailing comment of a go.mod line: "indirect" first, in the

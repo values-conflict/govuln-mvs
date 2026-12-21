@@ -71,6 +71,11 @@ type resolved struct {
 	*target
 	Info    *moduleInfo // nil for the standard library
 	Blocked string      // non-empty: why raising a requirement can't fix this target
+
+	// AtFloor marks a standard library target that was judged at the go line
+	// rather than at the Go that ran the scan, so "already satisfied" means the go
+	// line alone: the toolchain line is invisible to importers and can't satisfy it.
+	AtFloor bool
 }
 
 // resolve classifies each target.  A target is blocked when the require line is
@@ -94,6 +99,10 @@ func resolve(ctx context.Context, g *goTool, mod *modfile.File, targets []*targe
 	out := make([]*resolved, 0, len(targets))
 	for _, t := range targets {
 		r := &resolved{target: t, Info: infos[t.Module]}
+		if t.Module == stdlibModule && via == viaGo && judgeAtFloor(r, mod) {
+			out = append(out, r)
+			continue
+		}
 		switch {
 		case t.Fixed == "":
 			r.Blocked = "no fixed version exists yet"
@@ -114,6 +123,100 @@ func resolve(ctx context.Context, g *goTool, mod *modfile.File, targets []*targe
 		out = append(out, r)
 	}
 	return out, nil
+}
+
+// judgeAtFloor re-bases a standard library target on the go line, which is what
+// this mode edits and what importers inherit, instead of on the Go that happened
+// to run the scan.
+//
+// govulncheck takes a standard library version from the running toolchain, not
+// from go.mod, so a finding says "this Go is affected".  A dependency, by
+// contrast, is judged at the version go.mod selects.  Left alone, that makes the
+// plan follow whichever Go ran: a run on a newer Go than the floor plans a raise
+// from a finding about the newer release, which says nothing about the floor.
+//
+// So the floor is judged itself.  Using the affected ranges that came with the
+// advisories, the new go line is the lowest version at or above the current one
+// that no confirmed advisory affects, exactly as for a module, which can stay
+// inside the floor's own release series.  Advisories that affect only the running
+// Go are set aside (RunningOnly): editing go.mod can't fix those.
+//
+// It reports whether it judged the target.  Without affected ranges to consult
+// (a hand-written stream) it declines, and the plan stays based on the running Go.
+func judgeAtFloor(r *resolved, mod *modfile.File) bool {
+	t := r.target
+	floor, ok := goLineSemver(mod)
+	if !ok || len(t.Fixable) == 0 || len(t.entries) == 0 {
+		return false
+	}
+	for _, e := range t.entries {
+		if len(affectedIntervals(stdlibModule, e)) == 0 {
+			return false
+		}
+	}
+
+	v, movedBy, conflict := settle(stdlibModule, floor, t.entries)
+
+	tc := *t
+	tc.Running, tc.Current, tc.Minimum = t.Current, floor, floor
+	tc.Fixed, tc.MovedBy, tc.Fixable, tc.RunningOnly = "", nil, nil, nil
+	switch {
+	case conflict != "":
+		// No version at or above the floor avoids this advisory.
+		tc.Conflict, tc.Fixable = conflict, t.Fixable
+	case len(movedBy) == 0:
+		// The go line is not affected by any of them: only the running Go is.
+		tc.RunningOnly = t.Fixable
+	default:
+		tc.Fixed, tc.MovedBy = v, movedBy
+		// An advisory belongs with the go line if it affects the floor itself, or if
+		// it shaped where the climb from the floor landed (it can sit entirely above
+		// the floor and still be why the answer isn't the first fix).  Moving the
+		// version is not the test for the first: once one advisory has pushed it up,
+		// another that also affects the floor but ends sooner never moves it again.
+		shapes := map[string]bool{}
+		for _, id := range movedBy {
+			shapes[id] = true
+		}
+		for _, e := range t.entries {
+			for _, iv := range affectedIntervals(stdlibModule, e) {
+				if iv.contains(floor) {
+					shapes[e.ID] = true
+				}
+			}
+		}
+		for _, a := range t.Fixable {
+			if shapes[a.ID] {
+				tc.Fixable = append(tc.Fixable, a)
+			} else {
+				tc.RunningOnly = append(tc.RunningOnly, a)
+			}
+		}
+	}
+	r.target, r.AtFloor = &tc, true
+	return true
+}
+
+// goLineSemver spells the go directive the way OSV ranges do ("1.25" is
+// "v1.25.0"), or reports false for forms it can't read (a release candidate).  A
+// go.mod with no go directive is treated as go1.16, as the go command does.
+func goLineSemver(f *modfile.File) (string, bool) {
+	v := "1.16"
+	if f.Go != nil {
+		v = f.Go.Version
+	}
+	switch strings.Count(v, ".") {
+	case 1:
+		v += ".0"
+	case 2:
+	default:
+		return "", false
+	}
+	s := "v" + v
+	if !semver.IsValid(s) {
+		return "", false
+	}
+	return s, true
 }
 
 func replacedBy(mod *modfile.File, newPath string) string {
@@ -213,6 +316,9 @@ func applyTargets(ctx context.Context, g *goTool, rs []*resolved, via stdlibVia,
 			return ran, err
 		}
 		have, want := stdlibHave(mod), stdlibWant(std.Fixed)
+		if std.AtFloor {
+			have = goLine(mod)
+		}
 		spec := "go@" + strings.TrimPrefix(want, "go")
 		if via == viaToolchain {
 			spec = "toolchain@" + want

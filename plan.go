@@ -45,6 +45,17 @@ type target struct {
 
 	Fixable []advisory
 	NoFix   []advisory // confirmed, but no fixed version exists
+
+	// Running is the Go that ran the scan, set only when a standard library target
+	// has been re-judged at the go line (see judgeAtFloor), in which case Current
+	// is the go line and RunningOnly holds the advisories that affect Running but
+	// not the go line, which editing go.mod can't fix.
+	Running     string
+	RunningOnly []advisory
+
+	// entries are the OSV entries behind Fixable, kept so the affected ranges can
+	// be consulted again later.
+	entries []osvEntry
 }
 
 // buildPlan reduces confirmed findings to the smallest set of version floors
@@ -111,6 +122,7 @@ func buildPlan(res *scanResult) []*target {
 			for _, a := range t.Fixable {
 				entries = append(entries, res.OSVs[a.ID])
 			}
+			t.entries = entries
 			v, movedBy, conflict := settle(t.Module, t.Minimum, entries)
 			if conflict != "" {
 				t.Conflict = conflict
