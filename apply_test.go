@@ -57,16 +57,17 @@ require (
 	}
 }
 
+// Either directive makes the go command switch toolchains, so what go.mod
+// "already asks for" is the higher of the two.
 func TestStdlibHaveAndWant(t *testing.T) {
-	f := mustParse(t, "module m\n\ngo 1.21\n\ntoolchain go1.22.3\n")
-	if got := stdlibHave(f, viaGo); got != "go1.21" {
-		t.Errorf("go mode have = %q, want go1.21 (the toolchain line is not the minimum)", got)
+	if got := stdlibHave(mustParse(t, "module m\n\ngo 1.21\n\ntoolchain go1.22.3\n")); got != "go1.22.3" {
+		t.Errorf("have = %q, want go1.22.3 (the toolchain line is higher)", got)
 	}
-	if got := stdlibHave(f, viaToolchain); got != "go1.22.3" {
-		t.Errorf("toolchain mode have = %q, want go1.22.3", got)
+	if got := stdlibHave(mustParse(t, "module m\n\ngo 1.23.1\n")); got != "go1.23.1" {
+		t.Errorf("have = %q, want go1.23.1 (no toolchain line)", got)
 	}
 	// A go.mod without a go directive is treated as go1.16 by the go command.
-	if got := stdlibHave(mustParse(t, "module m\n"), viaGo); got != "go1.16" {
+	if got := stdlibHave(mustParse(t, "module m\n")); got != "go1.16" {
 		t.Errorf("no go directive: have = %q, want go1.16", got)
 	}
 	if got := stdlibWant("v1.22.5"); got != "go1.22.5" {

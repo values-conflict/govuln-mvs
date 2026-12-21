@@ -16,24 +16,51 @@ import (
 )
 
 // stdlibVia selects which go.mod directive carries a standard library fix.
+//
+// The go directive is how a go.mod spells its requirement on the standard
+// library, just as a require line spells one on x/net: "at least this version,
+// because older ones are vulnerable", which MVS carries to everyone who imports
+// the module.  Raising it for a reachable standard library vulnerability is the
+// same act as raising a require line for a reachable dependency one, and the
+// only edit that reaches importers, so it is the default.
+//
+// It differs from a require bump in two ways worth surfacing, though neither is a
+// reason to refuse it.  It also sets the language version and GODEBUG defaults,
+// and an importer's own go line must be at least as high, so raising yours
+// ratchets theirs, which a require bump never does to how their own code
+// compiles.  And Go's version axis is shared by the whole ecosystem, so crossing
+// minor releases drops older Go versions for every importer.  Within one minor
+// release (1.22.0 to 1.22.5) it is the analogue of a patch bump; across minors it
+// is closer to a major one, which Go forces on us because it only backports fixes
+// to supported releases.
+//
+// The toolchain directive is different in kind: a suggestion of what to build
+// with, honoured only when the module is the main module and never below go.
+// Importers never see it.  Setting both to the same version is not a third
+// option: the go command drops a toolchain line that has become redundant.
 type stdlibVia string
 
 const (
-	// viaGo raises the `go` directive.  That is the minimum Go version the module
-	// declares it needs, so it also changes the language version and GODEBUG
-	// defaults, and it is imposed on every module that imports this one.
+	// viaGo raises the `go` directive, the stdlib requirement every importer
+	// inherits.  A toolchain line it passes is removed by the go command as
+	// redundant.  This is the default.
 	viaGo stdlibVia = "go"
 
-	// viaToolchain raises only the `toolchain` directive.  It is honoured only
-	// when this module is the main module, so it fixes the binary you build
-	// without raising the floor for your importers.
+	// viaToolchain raises only the `toolchain` directive: what you build with,
+	// invisible to importers.  It fixes your own binary without moving the floor you
+	// declare, and a fix in a newer minor release than the go line is fine because
+	// the language version and GODEBUG defaults still come from the go line.  But
+	// importers never see it, so it is no fix for them: for a library it protects
+	// only the library's own builds.
 	viaToolchain stdlibVia = "toolchain"
 
 	// viaNone never edits a Go directive; standard library findings are reported
-	// as unresolved.  This is the honest choice for a library: your importers
-	// build with their own toolchain, so no line in your go.mod can fix their
-	// binaries, and raising `go` would only force them to upgrade.
+	// as unresolved.  For when the Go version is managed outside go.mod, such as
+	// the toolchain CI builds with.
 	viaNone stdlibVia = "none"
+
+	// defaultStdlibVia is what -stdlib-via defaults to.
+	defaultStdlibVia = viaGo
 )
 
 func isGoPseudo(module string) bool { return module == stdlibModule || module == "toolchain" }
@@ -73,7 +100,7 @@ func resolve(ctx context.Context, g *goTool, mod *modfile.File, targets []*targe
 		case isGoPseudo(t.Module) && via == viaNone:
 			r.Blocked = "-stdlib-via none leaves go.mod alone: update the Go toolchain you build and test with"
 		case isGoPseudo(t.Module):
-			have, want := stdlibHave(mod, via), stdlibWant(t.Fixed)
+			have, want := stdlibHave(mod), stdlibWant(t.Fixed)
 			if version.Compare(have, want) >= 0 {
 				r.Blocked = fmt.Sprintf("go.mod already asks for %s (>= %s) but the scan ran with %s: the vulnerable standard library comes from the toolchain in use, which go.mod can't force (GOTOOLCHAIN=local?); upgrade that toolchain", have, want, scannedWith)
 			}
@@ -121,14 +148,18 @@ func toolchainLine(f *modfile.File) string {
 	return f.Toolchain.Name
 }
 
-// stdlibHave is the Go version go.mod currently asks for, as seen through the
-// chosen directive.
-func stdlibHave(f *modfile.File, via stdlibVia) string {
+// stdlibHave is the Go version go.mod already asks for: the higher of the go and
+// toolchain directives, whichever one a fix would edit.  Either makes the go
+// command switch to a new enough toolchain, so if either already satisfies a fix
+// there is nothing for go.mod to do, and editing the other would be churn.
+//
+// This guard also keeps us from ever issuing `go get toolchain@X` with X below
+// the go line, which the go command answers by silently *downgrading* the go
+// line to X.
+func stdlibHave(f *modfile.File) string {
 	have := goLine(f)
-	if via == viaToolchain {
-		if tc := toolchainLine(f); version.Compare(tc, have) > 0 {
-			have = tc
-		}
+	if tc := toolchainLine(f); version.Compare(tc, have) > 0 {
+		have = tc
 	}
 	return have
 }
@@ -181,7 +212,7 @@ func applyTargets(ctx context.Context, g *goTool, rs []*resolved, via stdlibVia,
 		if err != nil {
 			return ran, err
 		}
-		have, want := stdlibHave(mod, via), stdlibWant(std.Fixed)
+		have, want := stdlibHave(mod), stdlibWant(std.Fixed)
 		spec := "go@" + strings.TrimPrefix(want, "go")
 		if via == viaToolchain {
 			spec = "toolchain@" + want

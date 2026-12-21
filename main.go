@@ -65,6 +65,7 @@ type options struct {
 	json     bool
 	file     string
 	ignore   []string
+	vex      []string
 	via      stdlibVia
 	rounds   int
 	verbose  bool
@@ -88,7 +89,11 @@ func main() {
 		o.ignore = append(o.ignore, s)
 		return nil
 	})
-	fs.StringVar(&via, "stdlib-via", "go", "how to fix standard library advisories: \"go\" raises the go directive; \"toolchain\" raises only the toolchain directive (your minimum Go version, language version and GODEBUG defaults stay put); \"none\" leaves go.mod alone and reports them, which is right for a library")
+	fs.Func("vex", "ignore the advisories an OpenVEX document marks not_affected (other statuses suppress nothing; statements without products apply everywhere); repeatable", func(s string) error {
+		o.vex = append(o.vex, s)
+		return nil
+	})
+	fs.StringVar(&via, "stdlib-via", string(defaultStdlibVia), "how to fix standard library advisories: \"go\" raises the go directive, which is how go.mod spells its standard library requirement and reaches importers like any require line (it also moves the language version and GODEBUG defaults); \"toolchain\" raises only the toolchain directive, what you build with, which importers never see; \"none\" leaves go.mod alone and reports them")
 	fs.IntVar(&o.rounds, "rounds", 5, "maximum scan-fix-rescan rounds with -w; a fix can change the call graph, so the scan repeats until clean")
 	fs.BoolVar(&o.verbose, "v", false, "also show the call path behind each advisory, the ignored no-call-path advisories, and each go command run")
 	switch err := fs.Parse(os.Args[1:]); {
@@ -260,6 +265,17 @@ func run(ctx context.Context, o *options, stdin io.Reader, stdout, stderr io.Wri
 	rescan := o.file == "" && o.write
 	scan := o.scanner(stdin, stderr)
 	ignores := newIgnoreSet(o.ignore)
+	mainModule := ""
+	if original.Module != nil {
+		mainModule = original.Module.Mod.Path
+	}
+	for _, path := range o.vex {
+		rules, err := loadVEX(path, mainModule)
+		if err != nil {
+			return fail(err)
+		}
+		ignores.add(rules...)
+	}
 	progress := io.Discard
 	if o.verbose || o.write {
 		progress = stderr
@@ -349,7 +365,7 @@ func run(ctx context.Context, o *options, stdin io.Reader, stdout, stderr io.Wri
 		ScannerGoVersion: lastRes.GoVersion,
 		Targets:          cum.targets(),
 		Suppressed:       suppressedAll,
-		UnmatchedIgnores: ignores.unmatched(),
+		UnmatchedIgnores: ignores.unmatched(!o.verbose),
 		NoCallPath:       lastRes.Ignored,
 		Diff:             unifiedDiff("a/go.mod", "b/go.mod", string(originalRaw), string(afterRaw)),
 	}
@@ -366,7 +382,7 @@ func run(ctx context.Context, o *options, stdin io.Reader, stdout, stderr io.Wri
 		rep.Changes = []reportChange{}
 	}
 	for _, u := range rep.UnmatchedIgnores {
-		fmt.Fprintf(stderr, "govuln-mvs: note: -ignore %s matched no confirmed finding; is it stale?\n", u)
+		fmt.Fprintf(stderr, "govuln-mvs: note: %s matched no confirmed finding; is it stale?\n", u)
 	}
 
 	unresolved := false
@@ -476,6 +492,11 @@ func explainChanges(ctx context.Context, g *goTool, cs []change, targets map[str
 		rc := reportChange{Name: c.Name, Old: c.Old, New: c.New, Kind: "cascade"}
 		switch c.Name {
 		case "go", "toolchain":
+			if c.New == "" {
+				// The go command drops a toolchain line once the go line passes it.
+				rc.Reason = "redundant once the go directive reaches it"
+				break
+			}
 			have := c.New
 			if c.Name == "go" {
 				have = "go" + have

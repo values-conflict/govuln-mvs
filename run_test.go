@@ -440,16 +440,17 @@ func stdlibFinding(osv, current, fixed string) string {
 		`{"module":"example.com/app","package":"example.com/app","function":"main","position":{"filename":"main.go","line":8,"column":15}}]}}`
 }
 
-// A standard library fix raises the go directive to the highest fixed version
-// and nothing else.
-func TestStdlibRaisesGoDirective(t *testing.T) {
+// By default a standard library fix raises the go directive to the highest fixed
+// version and nothing else: that line is how go.mod spells its standard library
+// requirement, and the only one importers inherit, as with any require line.
+func TestStdlibRaisesGoDirectiveByDefault(t *testing.T) {
 	standardWorld(t)
 	dir := newApp(t, "1.21", "")
 	stream := writeStream(t,
 		stdlibFinding("GO-T-10", "v1.21.0", "v1.21.4"),
 		stdlibFinding("GO-T-11", "v1.21.0", "v1.23.2"),
 	)
-	code, out, errOut := runTool(t, &options{dir: dir, file: stream, write: true})
+	code, out, errOut := runTool(t, &options{dir: dir, file: stream, write: true}) // via left at its default
 	if code != exitOK {
 		t.Fatalf("exit %d\n%s\n%s", code, out, errOut)
 	}
@@ -465,8 +466,9 @@ func TestStdlibRaisesGoDirective(t *testing.T) {
 	}
 }
 
-// In toolchain mode the go directive, which is the minimum Go version this
-// module claims to need, stays where it was.
+// -stdlib-via toolchain fixes what you build with and leaves the go directive,
+// the minimum this module declares (and so what its importers must meet), where
+// it was.  Importers never see the toolchain line.
 func TestStdlibViaToolchainLeavesGoDirective(t *testing.T) {
 	standardWorld(t)
 	dir := newApp(t, "1.21", "")
@@ -542,5 +544,51 @@ func TestRejectsStreamWithoutCallPaths(t *testing.T) {
 	}
 	if got := readFile(t, filepath.Join(dir, "go.mod")); got != before {
 		t.Errorf("go.mod changed:\n%s", got)
+	}
+}
+
+// Either directive makes the go command switch toolchains, so in go mode a
+// toolchain line that already satisfies the fix means go.mod has nothing left to
+// do: raising the go line would be churn, and wouldn't help anyway.
+func TestStdlibViaGoSeesAToolchainLineThatAlreadySatisfiesTheFix(t *testing.T) {
+	standardWorld(t)
+	dir := newApp(t, "1.21", "\ntoolchain go1.23.2\n")
+	before := readFile(t, filepath.Join(dir, "go.mod"))
+	stream := writeStream(t, stdlibFinding("GO-T-10", "v1.21.0", "v1.21.4"))
+
+	code, out, _ := runTool(t, &options{dir: dir, file: stream, write: true, via: viaGo})
+	if code != exitUnresolved {
+		t.Errorf("exit = %d, want %d\n%s", code, exitUnresolved, out)
+	}
+	if got := readFile(t, filepath.Join(dir, "go.mod")); got != before {
+		t.Errorf("go.mod changed:\n%s", got)
+	}
+	if !strings.Contains(out, "go.mod already asks for go1.23.2") {
+		t.Errorf("should say go.mod already asks for a new enough Go:\n%s", out)
+	}
+}
+
+// When the go line passes an existing toolchain line, the go command removes that
+// line as redundant.  The report must still be valid go.mod syntax, so the
+// removal appears as a comment.
+func TestStdlibViaGoReportsTheToolchainLineItRemoves(t *testing.T) {
+	standardWorld(t)
+	dir := newApp(t, "1.21", "\ntoolchain go1.21.2\n")
+	stream := writeStream(t, stdlibFinding("GO-T-10", "v1.21.0", "v1.23.2"))
+
+	code, out, errOut := runTool(t, &options{dir: dir, file: stream, write: true, via: viaGo})
+	if code != exitOK {
+		t.Fatalf("exit %d\n%s\n%s", code, out, errOut)
+	}
+	mod := parseMod(t, dir)
+	if mod.Go.Version != "1.23.2" || mod.Toolchain != nil {
+		t.Errorf("go = %v toolchain = %v, want go 1.23.2 and no toolchain line", mod.Go, mod.Toolchain)
+	}
+	frag := parseFragment(t, out)
+	if frag.Go == nil || frag.Go.Version != "1.23.2" {
+		t.Errorf("fragment go directive = %v", frag.Go)
+	}
+	if !strings.Contains(out, "// removed: toolchain go1.21.2 (redundant once the go directive reaches it)") {
+		t.Errorf("removal should be explained:\n%s", out)
 	}
 }

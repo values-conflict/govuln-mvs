@@ -7,6 +7,7 @@ $ govuln-mvs             # report: the go.mod lines that would change, and why (
 $ govuln-mvs -d          # the same change as a unified diff, like gofmt -d
 $ govuln-mvs -w          # write it, re-scan, and repeat until govulncheck is clean
 $ govuln-mvs -json       # the report as JSON
+$ govuln-mvs -vex triage.vex.json -ignore CVE-2022-41723   # set aside what you have triaged
 $ govuln-mvs -w -- -test -tags integration ./cmd/...     # arguments after -- go to govulncheck
 $ govulncheck -format json ./... | govuln-mvs -f -       # or feed it an existing stream
 ```
@@ -48,7 +49,12 @@ govulncheck reports at three levels, and only the last one is evidence that you 
 
 That is the whole point of govulncheck, so this tool refuses to undermine it: advisories without a call path are counted and (with `-v`) listed, but never cause an edit.  Streams that cannot carry call-path information (`-scan module|package`, binary mode) are rejected outright rather than treated as "nothing found".
 
-To set aside an advisory you have triaged, use `-ignore GO-2023-1571` (or its CVE or GHSA alias; repeatable or comma-separated).  Ignored advisories take no part in choosing versions and are listed in the report, so a suppression is never invisible, and an `-ignore` that matches nothing is flagged as stale.
+To set aside an advisory you have triaged:
+
+- `-ignore GO-2023-1571` (or its CVE or GHSA alias; repeatable or comma-separated) for a quick one.
+- `-vex triage.vex.json` (repeatable) for a durable one with the reason beside it: an [OpenVEX](https://openvex.dev) document.  Only `not_affected` statements suppress; `affected`, `fixed` and `under_investigation` leave the advisory in play.  A statement may name its vulnerability by name, `@id` URL or alias.  Statements without `products` apply everywhere; with `products` they apply only if a product is this module (`pkg:golang/<module path>`, any version), and if that product lists `subcomponents`, only to advisories in those modules.  Each statement's justification and impact statement travel into the report.
+
+Ignored advisories take no part in choosing versions and are listed in the report, so a suppression is never invisible.  A rule that matches nothing is flagged as stale: always for `-ignore`, and with `-v` for VEX statements (one document often covers more than one build).  A VEX file that can't be read or isn't OpenVEX stops the run before anything is scanned or touched, because skipping it would silently un-suppress what you believe is triaged.
 
 ## How the update stays minimal
 
@@ -62,17 +68,29 @@ To set aside an advisory you have triaged, use `-ignore GO-2023-1571` (or its CV
 
 ## The Go version
 
-Standard library vulnerabilities are fixed by a newer Go, not a newer module.  Go only backports to supported branches, so from an old Go the highest fix can be several minor releases away (go1.22.0 needs go1.26.12 against today's database).  Three ways to act on that, chosen with `-stdlib-via`:
+Standard library vulnerabilities are fixed by a newer Go, not a newer module.  Go only backports to supported branches, so from an old Go the highest fix can be several minor releases away (go1.22.0 needs go1.26.12 against today's database).
 
-| value | what it edits | right for |
+go.mod has two directives for the Go version, and they mean different things:
+
+- `go` is how a go.mod **spells its requirement on the standard library**, just as `require golang.org/x/net v0.7.0` spells one on x/net: "at least this version, because older ones are vulnerable".  MVS carries it to everyone who imports the module.
+- `toolchain` is a **suggestion** of what to build with.  It only has an effect when the module is the main module, it is never below the `go` line, and with `GOTOOLCHAIN=auto` (the default) the go command switches to it if the local Go is older.  Importers never see it.
+
+So raising `go` to fix a reachable standard library vulnerability is the same act as raising a `require` for a reachable dependency one, and the only edit that protects anyone downstream.  That is why it is the default, for libraries as much as for binaries.  The `toolchain` line can't do that job: it changes what *you* build with, and an importer will only learn they're exposed by running govulncheck themselves.
+
+It does differ from a `require` bump in two ways, which the report makes visible without treating them as reasons to refuse:
+
+- **It moves more than a version.**  The `go` line also sets the language version and GODEBUG defaults, and an importer's own `go` line must be at least as high as yours, so raising yours ratchets theirs.  A `require` bump never changes how an importer's own code compiles.
+- **Go's version axis is shared by the whole ecosystem.**  Within one minor release (`1.22.0` to `1.22.5`) a `go` bump is the analogue of a patch bump.  Across minor releases it is closer to a major bump, because it drops the older Go versions for every importer.  Go forces that on us: it only backports fixes to supported releases, so from an old Go the only fix may be in a newer minor.
+
+Setting `go` and `toolchain` to the same version isn't a third option: the go command removes a toolchain line that has become redundant (equal to, or passed by, the go line).  So there are three choices, picked with `-stdlib-via`:
+
+| value | what it edits | effect |
 | --- | --- | --- |
-| `go` (default) | the `go` directive | an application whose `go` line tracks the Go it is built with |
-| `toolchain` | only the `toolchain` directive | an application that wants the fix without changing its minimum Go version, language version or GODEBUG defaults |
-| `none` | nothing; reports the advisories as unresolved | a library |
+| `go` (default) | the `go` directive | raises the stdlib requirement every importer inherits; a `toolchain` line it passes is removed as redundant |
+| `toolchain` | only the `toolchain` directive | you build with the patched Go but keep the floor you declare, and the language version and GODEBUG defaults still come from the `go` line, so a fix in a newer minor release than the go line is fine; right for a binary that wants a patched build without moving its stated minimum, no fix for importers |
+| `none` | nothing; reports the advisories as unresolved | for when the Go version is managed outside go.mod, such as the toolchain CI builds with |
 
-The reasoning for libraries: your importers build with their own toolchain, and a `toolchain` line in a dependency is ignored (it only has an effect in the main module), so no line in a library's go.mod can fix anyone's binary.  Raising its `go` line does nothing but force every importer to upgrade Go, and changes the library's own language version.  What fixes it is the toolchain the library is built and tested with, which lives in CI, not in go.mod.  `toolchain` is the least harmful of the edits for a library, but it protects only the library's own test binaries.
-
-If go.mod already asks for a new enough Go and govulncheck still reports a standard library finding, the vulnerable toolchain is the one *running* (for example `GOTOOLCHAIN=local`).  go.mod can't fix that, so it is reported rather than edited.
+Either directive is enough for the go command to switch toolchains, so "already satisfied" looks at the higher of the two.  If go.mod already asks for a new enough Go and govulncheck still reports a standard library finding, the vulnerable toolchain is the one *running* (for example `GOTOOLCHAIN=local`).  go.mod can't fix that, so it is reported rather than edited.
 
 ## Exit status
 
@@ -88,7 +106,7 @@ As a gate, `govuln-mvs` passing means no confirmed, un-ignored vulnerability.  B
 
 ## JSON
 
-`-json` prints one document on stdout (progress and notes go to stderr): `status` (`clean`, `updates_available`, `updated`, `unresolved`), `wrote`, `verified`, `targets` (each with its `advisories`, `unfixable`, `blocked` and `conflict`), `changes` (each `fix` or `cascade`, with its `reason`), `no_call_path`, `suppressed`, `unmatched_ignores`, `notes`, and the go.mod `diff`.
+`-json` prints one document on stdout (progress and notes go to stderr): `status` (`clean`, `updates_available`, `updated`, `unresolved`), `wrote`, `verified`, `targets` (each with its `advisories`, `unfixable`, `blocked` and `conflict`), `changes` (each `fix` or `cascade`, with its `reason`), `no_call_path`, `suppressed` (with the VEX justification and impact when there is one), `unmatched_ignores`, `notes`, and the go.mod `diff`.
 
 ## Safety
 
@@ -101,13 +119,12 @@ As a gate, `govuln-mvs` passing means no confirmed, un-ignored vulnerability.  B
 ## Notes
 
 - govulncheck runs in-process through `golang.org/x/vuln/scan`, so no separate binary is needed.  The vulnerability database is still fetched live.
-- This module's own go.mod is at the floor, not at latest: `golang.org/x/vuln v1.2.0` is the oldest release that analyzes current Go correctly (v1.1.4 and older panic or fail to build), which fixes `go 1.25.0` and the rest.  `GOVULN_MVS_LIVE=1 go test -run Live` guards that floor; raise it deliberately, not by habit.
+- This module's own go.mod follows the same minimal-version rule with one deliberate exception: `golang.org/x/vuln` is kept at latest, because the tool's correctness is the scan's correctness and a stale scanner can silently miss a call path (`x/vuln v1.1.4` compiles, passes every unit test, and panics on `new(expr)`).  Everything else, including the `go` line, sits at whatever x/vuln itself requires.  `GOVULN_MVS_LIVE=1 go test -run Live` runs the embedded scanner over a module using recent language features, and is worth running whenever x/vuln is bumped.
 - Scanning more than one platform: run govulncheck per `GOOS`/`GOARCH` and concatenate the streams into `-f -`.
 
 ## Not yet
 
-- **go.work.**  Needs per-member handling: run on each `use`d module with `GOWORK=off`, which can't resolve members that only the workspace provides.
-- **VEX.**  `-ignore` has no durable place to record *why*.  An OpenVEX reader would feed the same ignore set, carrying each statement's justification into the report.
+See `TODO.md`: go.work support.
 
 ## License
 

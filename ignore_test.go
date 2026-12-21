@@ -49,7 +49,7 @@ func TestIgnoreReportsStaleEntries(t *testing.T) {
 	res := ignoreFixture()
 	s := newIgnoreSet([]string{"GO-2023-1571", "GO-2099-0001", "CVE-1999-0001"})
 	s.filter(res)
-	if got, want := s.unmatched(), []string{"CVE-1999-0001", "GO-2099-0001"}; !reflect.DeepEqual(got, want) {
+	if got, want := s.unmatched(true), []string{"-ignore CVE-1999-0001", "-ignore GO-2099-0001"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("unmatched = %v, want %v", got, want)
 	}
 }

@@ -212,10 +212,17 @@ func writeFragment(w io.Writer, rep *report, after *modfile.File, verbose bool) 
 		}
 	}
 	for _, s := range rep.Suppressed {
-		p("// ignored by request: %s in %s (%s)", s.ID, s.Module, s.By)
+		by := s.By
+		if s.Justification != "" {
+			by += ": " + s.Justification
+		}
+		p("// ignored by request: %s in %s (%s)", s.ID, s.Module, by)
+		if s.Impact != "" {
+			p("//   %s", oneLine(s.Impact))
+		}
 	}
-	for _, id := range rep.UnmatchedIgnores {
-		p("// note: -ignore %s matched no confirmed finding; is it stale?", id)
+	for _, u := range rep.UnmatchedIgnores {
+		p("// note: %s matched no confirmed finding; is it stale?", u)
 	}
 
 	byName := map[string]*reportTarget{}
@@ -247,11 +254,15 @@ func writeFragment(w io.Writer, rep *report, after *modfile.File, verbose bool) 
 	if len(directives) > 0 {
 		p("")
 		for _, c := range directives {
+			if c.New == "" {
+				// A directive can't be written with no value, so a removal is a comment.
+				p("// removed: %s %s (%s)", c.Name, c.Old, c.Reason)
+				continue
+			}
 			if std := byName[stdlibModule]; c.Kind == "fix" && std != nil {
 				writeAdvisories(w, "", std, std.Advisories, verbose)
 			}
-			value := c.New
-			p("%s %s // %s", c.Name, value, changeNote(c, false))
+			p("%s %s // %s", c.Name, c.New, changeNote(c, false))
 		}
 	}
 	for blockIndex, block := range [][]reportChange{direct, indirect} {

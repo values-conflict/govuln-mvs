@@ -180,7 +180,7 @@ func runTool(t *testing.T, o *options) (code int, stdout, stderr string) {
 	t.Helper()
 	var out, errb bytes.Buffer
 	if o.via == "" {
-		o.via = viaGo
+		o.via = defaultStdlibVia
 	}
 	if o.rounds == 0 {
 		o.rounds = 5
